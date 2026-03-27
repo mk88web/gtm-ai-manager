@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Mic, MicOff, Send, Tag, Zap, Variable, Eye, CheckCircle, XCircle, Loader2, RefreshCw, Plus } from "lucide-react";
+import { Mic, MicOff, Send, Tag, Zap, Variable, Eye, CheckCircle, XCircle, Loader2, RefreshCw, Plus, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -42,7 +42,22 @@ interface GTMStatus {
   containerName?: string;
 }
 
-// Declare SpeechRecognition types
+// SpeechRecognition types
+interface SpeechRecognitionEvent extends Event {
+  results: { [index: number]: { [index: number]: { transcript: string } } };
+}
+
+interface SpeechRecognition extends EventTarget {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
 declare global {
   interface Window {
     SpeechRecognition: new () => SpeechRecognition;
@@ -188,7 +203,7 @@ export default function Home() {
     recognition.lang = "it-IT";
     recognition.continuous = false;
     recognition.interimResults = false;
-    recognition.onresult = (event) => {
+    recognition.onresult = (event: SpeechRecognitionEvent) => {
       const transcript = event.results[0][0].transcript;
       setInput((prev) => prev + (prev ? " " : "") + transcript);
       setIsListening(false);
@@ -258,7 +273,7 @@ export default function Home() {
           {gtmStatus?.connected ? (
             <Badge variant="success" className="gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-green-600 inline-block" />
-              GTM Connesso
+              {gtmStatus.containerName ?? "GTM Connesso"}
             </Badge>
           ) : (
             <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -266,6 +281,18 @@ export default function Home() {
               GTM Non configurato
             </Badge>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground h-7 px-2"
+            onClick={async () => {
+              await fetch("/auth/logout", { method: "POST", credentials: "include" });
+              queryClient.invalidateQueries({ queryKey: ["/api/auth/status"] });
+              window.location.href = "/";
+            }}
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </Button>
         </div>
       </header>
 

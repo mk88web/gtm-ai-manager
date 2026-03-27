@@ -1,7 +1,9 @@
 import express from "express";
 import { createServer } from "http";
+import session from "express-session";
 import { setupVite } from "./vite.js";
 import { registerRoutes } from "./routes.js";
+import { registerAuthRoutes } from "./auth.js";
 import { fileURLToPath } from "url";
 import path from "path";
 import dotenv from "dotenv";
@@ -17,22 +19,38 @@ const server = createServer(app);
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
+app.use(
+  session({
+    secret: process.env.SESSION_SECRET || "gtm-ai-manager-secret",
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      secure: false,
+      httpOnly: true,
+      maxAge: 24 * 60 * 60 * 1000,
+    },
+  })
+);
+
 // Request logger
 app.use((req, _res, next) => {
   const start = Date.now();
   _res.on("finish", () => {
     const duration = Date.now() - start;
-    if (req.path.startsWith("/api")) {
+    if (req.path.startsWith("/api") || req.path.startsWith("/auth")) {
       console.log(`${req.method} ${req.path} ${_res.statusCode} ${duration}ms`);
     }
   });
   next();
 });
 
+// Register auth routes (before API routes)
+registerAuthRoutes(app);
+
 // Register API routes
 registerRoutes(app);
 
-const PORT = parseInt(process.env.PORT || "3000", 10);
+const PORT = parseInt(process.env.PORT || "5000", 10);
 
 if (process.env.NODE_ENV === "production") {
   const distPath = path.resolve(__dirname, "..", "dist", "public");

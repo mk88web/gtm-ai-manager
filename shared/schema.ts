@@ -1,3 +1,14 @@
+export interface GTMAccount {
+  accountId: string;
+  name: string;
+}
+
+export interface GTMContainer {
+  containerId: string;
+  name: string;
+  publicId?: string;
+}
+
 export interface GTMTag {
   accountId: string;
   containerId: string;
@@ -72,4 +83,10 @@ export interface GTMItem {
   name: string;
   createdAt: string;
   status: "published" | "draft";
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  selectedAccountId?: string;
+  selectedContainerId?: string;
 }
