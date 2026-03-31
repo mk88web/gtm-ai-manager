@@ -17,7 +17,7 @@ export async function setupVite(app: Express, server: import("http").Server) {
   });
 
   app.use(vite.middlewares);
-  app.use("*", async (req, res, next) => {
+  app.use("/{*splat}", async (req, res, next) => {
     const url = req.originalUrl;
     try {
       const clientTemplate = path.resolve(__dirname, "..", "client", "index.html");

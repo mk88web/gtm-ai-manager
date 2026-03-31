@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Mic, MicOff, Send, Tag, Zap, Variable, Eye, CheckCircle, XCircle, Loader2, RefreshCw, Plus } from "lucide-react";
+import { Mic, MicOff, Send, Tag, Zap, Variable, Eye, CheckCircle, XCircle, Loader2, RefreshCw, Plus, ExternalLink, Rocket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -33,6 +33,8 @@ interface GTMItem {
   name: string;
   createdAt: string;
   status: "published" | "draft";
+  workspaceId?: string;
+  gtmWorkspaceUrl?: string;
 }
 
 interface GTMStatus {
@@ -50,7 +52,14 @@ declare global {
   }
 }
 
-export default function Home() {
+interface AuthStatus {
+  authenticated: boolean;
+  selectedAccountId?: string;
+  selectedContainerId?: string;
+  selectedContainerName?: string;
+}
+
+export default function Home({ authStatus }: { authStatus?: AuthStatus }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<Message[]>([
@@ -64,7 +73,9 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [isListening, setIsListening] = useState(false);
   const [pendingPayload, setPendingPayload] = useState<GTMPayload | null>(null);
+  const [pendingPayloads, setPendingPayloads] = useState<GTMPayload[] | null>(null);
   const [pendingMessageId, setPendingMessageId] = useState<string | null>(null);
+  const [lastPublished, setLastPublished] = useState<{ workspaceId: string; gtmWorkspaceUrl: string; name: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognition | null>(null);
 
@@ -96,18 +107,24 @@ export default function Home() {
       });
       return res.json();
     },
-    onSuccess: (data: { message: string; gtmPayload?: GTMPayload }) => {
+    onSuccess: (data: { message: string; gtmPayload?: GTMPayload; gtmPayloads?: GTMPayload[] }) => {
+      const hasPayload = !!data.gtmPayload || (data.gtmPayloads && data.gtmPayloads.length > 0);
       const assistantMessage: Message = {
         id: Date.now().toString(),
         role: "assistant",
         content: data.message,
         timestamp: new Date(),
-        gtmPayload: data.gtmPayload,
-        status: data.gtmPayload ? "pending" : undefined,
+        gtmPayload: data.gtmPayload || data.gtmPayloads?.[0],
+        status: hasPayload ? "pending" : undefined,
       };
       setMessages((prev) => [...prev, assistantMessage]);
-      if (data.gtmPayload) {
+      if (data.gtmPayloads && data.gtmPayloads.length > 0) {
+        setPendingPayloads(data.gtmPayloads);
+        setPendingPayload(null);
+        setPendingMessageId(assistantMessage.id);
+      } else if (data.gtmPayload) {
         setPendingPayload(data.gtmPayload);
+        setPendingPayloads(null);
         setPendingMessageId(assistantMessage.id);
       }
     },
@@ -116,13 +133,51 @@ export default function Home() {
     },
   });
 
-  // Publish to GTM mutation
+  // Publish batch of payloads (trigger + tag in sequence)
+  const publishBatchMutation = useMutation({
+    mutationFn: async (payloads: GTMPayload[]) => {
+      const res = await apiRequest("POST", "/api/gtm/publish-batch", { payloads });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Errore sconosciuto");
+      return data;
+    },
+    onSuccess: (data: { workspaceId?: string; gtmWorkspaceUrl?: string }) => {
+      if (pendingMessageId) {
+        setMessages((prev) =>
+          prev.map((m) => m.id === pendingMessageId ? { ...m, status: "published" } : m)
+        );
+      }
+      if (data.workspaceId && data.gtmWorkspaceUrl && pendingPayloads) {
+        setLastPublished({ workspaceId: data.workspaceId, gtmWorkspaceUrl: data.gtmWorkspaceUrl, name: pendingPayloads.map(p => p.name).join(" + ") });
+      }
+      setPendingPayloads(null);
+      setPendingPayload(null);
+      setPendingMessageId(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/gtm/items"] });
+      toast({
+        title: "Salvati nel workspace GTM ✓",
+        description: data.gtmWorkspaceUrl ? `Workspace #${data.workspaceId} — clicca "Pubblica Versione" per mandarlo live.` : "Configurazione salvata.",
+      });
+    },
+    onError: (error: Error) => {
+      if (pendingMessageId) {
+        setMessages((prev) =>
+          prev.map((m) => m.id === pendingMessageId ? { ...m, status: "error" } : m)
+        );
+      }
+      toast({ title: "Errore pubblicazione", description: error.message, variant: "destructive" });
+    },
+  });
+
+  // Publish to GTM mutation (saves to workspace draft)
   const publishMutation = useMutation({
     mutationFn: async (payload: GTMPayload) => {
       const res = await apiRequest("POST", "/api/gtm/publish", payload);
-      return res.json();
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Errore sconosciuto");
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (data: { workspaceId?: string; gtmWorkspaceUrl?: string; item?: GTMItem }) => {
       if (pendingMessageId) {
         setMessages((prev) =>
           prev.map((m) =>
@@ -130,10 +185,18 @@ export default function Home() {
           )
         );
       }
+      if (data.workspaceId && data.gtmWorkspaceUrl && pendingPayload) {
+        setLastPublished({ workspaceId: data.workspaceId, gtmWorkspaceUrl: data.gtmWorkspaceUrl, name: pendingPayload.name });
+      }
       setPendingPayload(null);
       setPendingMessageId(null);
       queryClient.invalidateQueries({ queryKey: ["/api/gtm/items"] });
-      toast({ title: "Pubblicato!", description: "Configurazione GTM pubblicata con successo." });
+      toast({
+        title: "Salvato nel workspace GTM ✓",
+        description: data.gtmWorkspaceUrl
+          ? `Workspace #${data.workspaceId} — clicca "Pubblica Versione" per mandarlo live.`
+          : "Configurazione salvata.",
+      });
     },
     onError: (error: Error) => {
       if (pendingMessageId) {
@@ -144,6 +207,25 @@ export default function Home() {
         );
       }
       toast({ title: "Errore pubblicazione", description: error.message, variant: "destructive" });
+    },
+  });
+
+  // Publish GTM version mutation (makes changes live)
+  const publishVersionMutation = useMutation({
+    mutationFn: async (workspaceId: string) => {
+      const res = await apiRequest("POST", "/api/gtm/publish-version", { workspaceId });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Errore sconosciuto");
+      return data;
+    },
+    onSuccess: (data: { gtmVersionUrl?: string }) => {
+      setLastPublished(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/gtm/items"] });
+      toast({ title: "Versione pubblicata! 🚀", description: "Le modifiche sono ora live su GTM." });
+      if (data.gtmVersionUrl) window.open(data.gtmVersionUrl, "_blank");
+    },
+    onError: (error: Error) => {
+      toast({ title: "Errore pubblicazione versione", description: error.message, variant: "destructive" });
     },
   });
 
@@ -201,8 +283,14 @@ export default function Home() {
   };
 
   const handleConfirm = () => {
-    if (pendingPayload) publishMutation.mutate(pendingPayload);
+    if (pendingPayloads && pendingPayloads.length > 0) {
+      publishBatchMutation.mutate(pendingPayloads);
+    } else if (pendingPayload) {
+      publishMutation.mutate(pendingPayload);
+    }
   };
+
+  const isPublishing = publishMutation.isPending || publishBatchMutation.isPending;
 
   const handleReject = () => {
     if (pendingMessageId) {
@@ -211,6 +299,7 @@ export default function Home() {
       );
     }
     setPendingPayload(null);
+    setPendingPayloads(null);
     setPendingMessageId(null);
     setMessages((prev) => [
       ...prev,
@@ -258,7 +347,7 @@ export default function Home() {
           {gtmStatus?.connected ? (
             <Badge variant="success" className="gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-green-600 inline-block" />
-              GTM Connesso
+              {authStatus?.selectedContainerName || "GTM Connesso"}
             </Badge>
           ) : (
             <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -266,6 +355,15 @@ export default function Home() {
               GTM Non configurato
             </Badge>
           )}
+          <button
+            onClick={async () => {
+              await fetch("/auth/logout", { method: "POST" });
+              window.location.href = "/";
+            }}
+            className="text-xs text-muted-foreground hover:underline ml-1"
+          >
+            Logout
+          </button>
         </div>
       </header>
 
@@ -312,18 +410,52 @@ export default function Home() {
           </ScrollArea>
 
           {/* Confirm/Reject bar */}
-          {pendingPayload && (
+          {(pendingPayload || (pendingPayloads && pendingPayloads.length > 0)) && !lastPublished && (
             <div className="border-t p-3 bg-yellow-50 flex items-center justify-between gap-2">
               <p className="text-sm text-yellow-800 flex-1">
-                Vuoi pubblicare <strong>{pendingPayload.name}</strong> ({pendingPayload.type}) su GTM?
+                {pendingPayloads && pendingPayloads.length > 1 ? (
+                  <>Vuoi salvare <strong>{pendingPayloads.length} elementi</strong> ({pendingPayloads.map(p => `${p.type}: ${p.name}`).join(", ")}) nel workspace GTM?</>
+                ) : (
+                  <>Vuoi salvare <strong>{(pendingPayload || pendingPayloads?.[0])?.name}</strong> ({(pendingPayload || pendingPayloads?.[0])?.type}) nel workspace GTM?</>
+                )}
               </p>
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={handleReject} disabled={publishMutation.isPending}>
+                <Button size="sm" variant="outline" onClick={handleReject} disabled={isPublishing}>
                   <XCircle className="h-4 w-4" /> Annulla
                 </Button>
-                <Button size="sm" onClick={handleConfirm} disabled={publishMutation.isPending}>
-                  {publishMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                  Pubblica
+                <Button size="sm" onClick={handleConfirm} disabled={isPublishing}>
+                  {isPublishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+                  Salva in GTM
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Post-publish banner: show workspace link + publish version button */}
+          {lastPublished && (
+            <div className="border-t p-3 bg-green-50 flex items-center justify-between gap-2">
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-green-800 font-medium">
+                  ✓ <strong>{lastPublished.name}</strong> salvato nel workspace #{lastPublished.workspaceId}
+                </p>
+                <p className="text-xs text-green-700 mt-0.5">
+                  È una bozza — non ancora live. Pubblica la versione per attivarlo.
+                </p>
+              </div>
+              <div className="flex gap-2 shrink-0">
+                <Button size="sm" variant="outline" asChild>
+                  <a href={lastPublished.gtmWorkspaceUrl} target="_blank" rel="noopener noreferrer" className="gap-1">
+                    <ExternalLink className="h-3.5 w-3.5" /> Vedi in GTM
+                  </a>
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => publishVersionMutation.mutate(lastPublished.workspaceId)}
+                  disabled={publishVersionMutation.isPending}
+                  className="gap-1 bg-green-600 hover:bg-green-700"
+                >
+                  {publishVersionMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
+                  Pubblica Versione
                 </Button>
               </div>
             </div>
@@ -382,7 +514,24 @@ export default function Home() {
             {/* JSON Preview */}
             <TabsContent value="preview" className="flex-1 m-0 overflow-hidden">
               <ScrollArea className="h-full p-4">
-                {pendingPayload ? (
+                {pendingPayloads && pendingPayloads.length > 0 ? (
+                  <div className="space-y-4">
+                    {pendingPayloads.map((p, i) => (
+                      <div key={i}>
+                        <div className="flex items-center gap-2 mb-2">
+                          <Badge variant={getTypeColor(p.type)} className="gap-1">
+                            {getTypeIcon(p.type)}
+                            {p.type.toUpperCase()}
+                          </Badge>
+                          <span className="font-medium text-sm">{p.name}</span>
+                        </div>
+                        <pre className="bg-muted rounded-lg p-4 text-xs overflow-auto font-mono leading-relaxed">
+                          {JSON.stringify(p.config, null, 2)}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                ) : pendingPayload ? (
                   <div>
                     <div className="flex items-center gap-2 mb-3">
                       <Badge variant={getTypeColor(pendingPayload.type)} className="gap-1">
@@ -426,11 +575,19 @@ export default function Home() {
                             <p className="text-sm font-medium truncate">{item.name}</p>
                             <p className="text-xs text-muted-foreground">
                               {new Date(item.createdAt).toLocaleString("it-IT")}
+                              {item.workspaceId && ` · workspace #${item.workspaceId}`}
                             </p>
                           </div>
-                          <Badge variant={item.status === "published" ? "success" : "outline"} className="text-xs shrink-0">
-                            {item.status}
-                          </Badge>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Badge variant={item.status === "published" ? "success" : "outline"} className="text-xs">
+                              {item.status === "draft" ? "bozza" : item.status}
+                            </Badge>
+                            {item.gtmWorkspaceUrl && (
+                              <a href={item.gtmWorkspaceUrl} target="_blank" rel="noopener noreferrer" title="Apri in GTM">
+                                <ExternalLink className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
+                              </a>
+                            )}
+                          </div>
                         </div>
                       </Card>
                     ))}

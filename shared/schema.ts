@@ -64,6 +64,7 @@ export interface GTMPayload {
 export interface ChatResponse {
   message: string;
   gtmPayload?: GTMPayload;
+  gtmPayloads?: GTMPayload[];
 }
 
 export interface GTMItem {

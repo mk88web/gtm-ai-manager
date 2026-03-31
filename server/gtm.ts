@@ -41,8 +41,63 @@ export async function listContainers(token: string, accountId: string): Promise<
   return data.container || [];
 }
 
-// Create a fresh workspace for each operation (avoids "workspace submitted" locks)
+type GTMWorkspaceInfo = {
+  workspaceId: string;
+  name: string;
+  workspaceStatus?: string;
+};
+
+// List all workspaces in a container
+async function listWorkspaces(token: string, accountId: string, containerId: string): Promise<GTMWorkspaceInfo[]> {
+  const res = await fetch(`${GTM_BASE_URL}/${getContainerPath(accountId, containerId)}/workspaces`, {
+    headers: getHeaders(token),
+  });
+  if (!res.ok) return [];
+  const data = await res.json() as { workspace?: GTMWorkspaceInfo[] };
+  return data.workspace || [];
+}
+
+// Delete a workspace by id
+async function deleteWorkspace(token: string, accountId: string, containerId: string, workspaceId: string): Promise<void> {
+  await fetch(`${GTM_BASE_URL}/${getContainerPath(accountId, containerId)}/workspaces/${workspaceId}`, {
+    method: "DELETE",
+    headers: getHeaders(token),
+  });
+}
+
+// Get a usable (non-submitted) workspace id — prefer Default Workspace, never create new ones
 export async function createWorkspace(token: string, accountId: string, containerId: string, _name: string): Promise<string> {
+  const workspaces = await listWorkspaces(token, accountId, containerId);
+  console.log("[GTM createWorkspace] existing workspaces:", JSON.stringify(workspaces.map(w => ({ id: w.workspaceId, name: w.name, status: w.workspaceStatus }))));
+
+  const nonSubmitted = workspaces.filter(w => w.workspaceStatus !== "workspaceStatus.submitted");
+
+  // Prefer "Default Workspace" if available and not submitted
+  const defaultWs = nonSubmitted.find(w => w.name.toLowerCase().includes("default"));
+  if (defaultWs) {
+    console.log("[GTM createWorkspace] using Default Workspace:", defaultWs.workspaceId);
+    return defaultWs.workspaceId;
+  }
+
+  // Fall back to any non-submitted workspace
+  if (nonSubmitted.length > 0) {
+    console.log("[GTM createWorkspace] using existing workspace:", nonSubmitted[0].workspaceId, nonSubmitted[0].name);
+    return nonSubmitted[0].workspaceId;
+  }
+
+  // All submitted — try to free up an AI workspace
+  const aiWorkspaces = workspaces.filter(w => w.name.startsWith("AI-"));
+  if (aiWorkspaces.length > 0) {
+    console.log("[GTM createWorkspace] all submitted — deleting AI workspace:", aiWorkspaces[0].workspaceId);
+    await deleteWorkspace(token, accountId, containerId, aiWorkspaces[0].workspaceId);
+  } else if (workspaces.length >= 3) {
+    throw new Error(
+      "WORKSPACE_ALL_SUBMITTED: Tutti i workspace GTM sono in stato 'submitted'. " +
+      "Vai su tagmanager.google.com → Versioni → pubblica o scarta la versione in attesa, poi riprova."
+    );
+  }
+
+  // Create new workspace only as last resort
   const wsName = `AI-${Date.now()}`;
   const res = await fetch(`${GTM_BASE_URL}/${getContainerPath(accountId, containerId)}/workspaces`, {
     method: "POST",
@@ -51,15 +106,13 @@ export async function createWorkspace(token: string, accountId: string, containe
   });
   if (!res.ok) {
     const errBody = await res.text();
-    console.error("[GTM createWorkspace] error:", errBody);
-    // Fallback: try default workspace "1"
-    console.warn("[GTM createWorkspace] falling back to default workspace 1");
-    return "1";
+    console.error("[GTM createWorkspace] create error:", errBody);
+    throw new Error(`Impossibile creare workspace GTM: ${res.statusText} — ${errBody}`);
   }
   const data = await res.json() as { workspaceId?: string };
   const id = data.workspaceId;
   if (!id) throw new Error("No workspaceId returned from GTM");
-  console.log("[GTM createWorkspace] created workspace:", id, wsName);
+  console.log("[GTM createWorkspace] created new workspace:", id, wsName);
   return id;
 }
 
